@@ -405,12 +405,16 @@ class CliSmokeTests(unittest.TestCase):
 
 
     def _spawn_fake_daemon(self, homes_dir, name, label="pid-update-loop"):
-        """Spawn a live process whose /proc cmdline matches the daemon patterns."""
-        sleep_bin = shutil.which("sleep")
-        self.assertIsNotNone(sleep_bin)
+        """Spawn a live process whose command line matches the daemon patterns."""
+        # 用脚本而不是给 sleep 改名：Ubuntu 的 uutils coreutils 会拒绝以其它
+        # argv[0] 运行（Security violation: ... does not match executable name）。
         link = self.base / label
         if not link.exists():
-            link.symlink_to(sleep_bin)
+            link.write_text(
+                f"#!{sys.executable}\nimport time\ntime.sleep(60)\n",
+                encoding="utf-8",
+            )
+            link.chmod(0o755)
         home = homes_dir / name
         home.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(

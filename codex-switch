@@ -149,6 +149,10 @@ PY
 )"
     [ -n "$pid" ] || continue
     kill -0 "$pid" 2>/dev/null || continue
+    # 僵尸进程（已被 kill、等父进程回收）不算在运行
+    case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in
+      *Z*) continue ;;
+    esac
     # pid 可能被系统复用：确认它确实是 codex daemon 而不是无关进程
     ps -p "$pid" -o command= 2>/dev/null | grep -qE 'codex|pid-update-loop' || continue
     found="${found}${pid}
