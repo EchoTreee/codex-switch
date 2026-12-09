@@ -128,22 +128,47 @@ warn_keychain() {
 # 找出某个 home 正在运行的 app-server daemon / pid-update-loop 进程 PID。
 # codex 的 daemon 只在启动时读一次 auth.json，之后把 token 链缓存在内存里：
 # relogin/sync 只更新磁盘文件，旧 daemon 继续用死链打 API（401），run 就会弹登录页。
-# 只匹配 cmdline 含 "app-server --listen" 或 "pid-update-loop"、且 environ 里
-# CODEX_HOME 精确等于目标 home 的进程，避免误杀 TUI 或其它 home 的进程。
+# 优先读 home 里 codex 自己写的 pid 文件（Linux 新版内核/Yama 下，非父子进程
+# 读不到 /proc/<pid>/environ，单靠 environ 会漏检）；再用 /proc 扫描兜底。
 home_daemon_pids() {
-  local home="$1" p args env_line
-  [ -d /proc ] || return 0
-  for p in /proc/[0-9]*; do
-    [ -r "$p/cmdline" ] || continue
-    args="$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)"
-    case "$args" in
-      *"app-server --listen"*|*"pid-update-loop"*) ;;
-      *) continue ;;
-    esac
-    [ -r "$p/environ" ] || continue
-    env_line="$(tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -Fx "CODEX_HOME=$home" | head -1 || true)"
-    [ -n "$env_line" ] && echo "${p#/proc/}"
+  local home="$1" pidf pid p args env_line found=""
+  for pidf in "$home"/app-server-daemon/daemon.pid "$home"/app-server-daemon/daemon-updater.pid; do
+    [ -r "$pidf" ] || continue
+    pid="$(python3 - "$pidf" <<'PY' 2>/dev/null || true
+import json, re, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    p = d.get("pid")
+    if isinstance(p, int):
+        print(p)
+except Exception:
+    m = re.search(r'"pid"\s*:\s*(\d+)', open(sys.argv[1], errors="ignore").read())
+    if m:
+        print(m.group(1))
+PY
+)"
+    [ -n "$pid" ] || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    # pid 可能被系统复用：确认它确实是 codex daemon 而不是无关进程
+    ps -p "$pid" -o command= 2>/dev/null | grep -qE 'codex|pid-update-loop' || continue
+    found="${found}${pid}
+"
   done
+  if [ -d /proc ]; then
+    for p in /proc/[0-9]*; do
+      [ -r "$p/cmdline" ] || continue
+      args="$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)"
+      case "$args" in
+        *"app-server --listen"*|*"pid-update-loop"*) ;;
+        *) continue ;;
+      esac
+      [ -r "$p/environ" ] || continue
+      env_line="$(tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -Fx "CODEX_HOME=$home" | head -1 || true)"
+      [ -n "$env_line" ] && found="${found}${p#/proc/}
+"
+    done
+  fi
+  printf '%s' "$found" | sort -un | sed '/^$/d'
 }
 
 cmd_help() {

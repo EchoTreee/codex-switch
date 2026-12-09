@@ -418,6 +418,13 @@ class CliSmokeTests(unittest.TestCase):
             env={**self.env, "CODEX_HOME": home.as_posix()},
             cwd=self.base,
         )
+        # codex 会在 home 里写 daemon.pid；检测优先读它（Linux 新版内核对
+        # 非父子进程的 /proc/<pid>/environ 有访问限制）
+        daemon_dir = home / "app-server-daemon"
+        daemon_dir.mkdir(parents=True, exist_ok=True)
+        (daemon_dir / "daemon.pid").write_text(
+            json.dumps({"pid": proc.pid}), encoding="utf-8"
+        )
         self.addCleanup(self._kill_proc, proc)
         return proc, home
 
