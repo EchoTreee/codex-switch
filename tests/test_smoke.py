@@ -385,20 +385,49 @@ class CliSmokeTests(unittest.TestCase):
         out = self.run_cli("save", "work")
         self.assertNotIn("Keychain", out)
 
+    def test_share_flips_account_scoped_to_false(self):
+        sessions = self.home / "sessions" / "2026" / "11" / "27"
+        sessions.mkdir(parents=True)
+        rollout = sessions / "rollout-test.jsonl"
+        meta = json.dumps({
+            "timestamp": "x", "ordinal": 0, "type": "session_meta",
+            "payload": {"account_scoped": True, "session_id": "fixture-share"},
+        })
+        event = json.dumps({"timestamp": "y", "ordinal": 1, "type": "event", "payload": {}})
+        rollout.write_text(meta + "\n" + event + "\n", encoding="utf-8")
+
+        out = self.run_cli("share")
+
+        lines = rollout.read_text(encoding="utf-8").splitlines()
+        self.assertFalse(json.loads(lines[0])["payload"]["account_scoped"])
+        self.assertEqual(json.loads(lines[1])["type"], "event")
+        self.assertIn("已共享 1 个会话", out)
+
 
     def _spawn_fake_daemon(self, homes_dir, name, label="pid-update-loop"):
-        """Spawn a live process whose /proc cmdline matches the daemon patterns."""
-        sleep_bin = shutil.which("sleep")
-        self.assertIsNotNone(sleep_bin)
+        """Spawn a live process whose command line matches the daemon patterns."""
+        # 用脚本而不是给 sleep 改名：Ubuntu 的 uutils coreutils 会拒绝以其它
+        # argv[0] 运行（Security violation: ... does not match executable name）。
         link = self.base / label
         if not link.exists():
-            link.symlink_to(sleep_bin)
+            link.write_text(
+                f"#!{sys.executable}\nimport time\ntime.sleep(60)\n",
+                encoding="utf-8",
+            )
+            link.chmod(0o755)
         home = homes_dir / name
         home.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(
             [str(link), "60"],
             env={**self.env, "CODEX_HOME": home.as_posix()},
             cwd=self.base,
+        )
+        # codex 会在 home 里写 daemon.pid；检测优先读它（Linux 新版内核对
+        # 非父子进程的 /proc/<pid>/environ 有访问限制）
+        daemon_dir = home / "app-server-daemon"
+        daemon_dir.mkdir(parents=True, exist_ok=True)
+        (daemon_dir / "daemon.pid").write_text(
+            json.dumps({"pid": proc.pid}), encoding="utf-8"
         )
         self.addCleanup(self._kill_proc, proc)
         return proc, home

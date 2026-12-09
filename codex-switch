@@ -17,6 +17,7 @@
 #   codex-switch sessions          列出所有会话（id+provider+标题），方便 codex resume <id>
 #   codex-switch resume <关键词|ID>   按标题关键词或会话 ID 恢复，自动用当前 provider/model（跨 provider 恢复）
 #   codex-switch status            查看当前登录态与配置
+#   codex-switch share [会话ID]    把会话改成跨账号可见（Codex 0.172 起默认按账号隔离会话，share 恢复共享）
 #   codex-switch delete <名字>     删除某个 profile
 #   codex-switch help              显示帮助
 #
@@ -127,22 +128,51 @@ warn_keychain() {
 # 找出某个 home 正在运行的 app-server daemon / pid-update-loop 进程 PID。
 # codex 的 daemon 只在启动时读一次 auth.json，之后把 token 链缓存在内存里：
 # relogin/sync 只更新磁盘文件，旧 daemon 继续用死链打 API（401），run 就会弹登录页。
-# 只匹配 cmdline 含 "app-server --listen" 或 "pid-update-loop"、且 environ 里
-# CODEX_HOME 精确等于目标 home 的进程，避免误杀 TUI 或其它 home 的进程。
+# 优先读 home 里 codex 自己写的 pid 文件（Linux 新版内核/Yama 下，非父子进程
+# 读不到 /proc/<pid>/environ，单靠 environ 会漏检）；再用 /proc 扫描兜底。
 home_daemon_pids() {
-  local home="$1" p args env_line
-  [ -d /proc ] || return 0
-  for p in /proc/[0-9]*; do
-    [ -r "$p/cmdline" ] || continue
-    args="$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)"
-    case "$args" in
-      *"app-server --listen"*|*"pid-update-loop"*) ;;
-      *) continue ;;
+  local home="$1" pidf pid p args env_line found=""
+  for pidf in "$home"/app-server-daemon/daemon.pid "$home"/app-server-daemon/daemon-updater.pid; do
+    [ -r "$pidf" ] || continue
+    pid="$(python3 - "$pidf" <<'PY' 2>/dev/null || true
+import json, re, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    p = d.get("pid")
+    if isinstance(p, int):
+        print(p)
+except Exception:
+    m = re.search(r'"pid"\s*:\s*(\d+)', open(sys.argv[1], errors="ignore").read())
+    if m:
+        print(m.group(1))
+PY
+)"
+    [ -n "$pid" ] || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    # 僵尸进程（已被 kill、等父进程回收）不算在运行
+    case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in
+      *Z*) continue ;;
     esac
-    [ -r "$p/environ" ] || continue
-    env_line="$(tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -Fx "CODEX_HOME=$home" | head -1 || true)"
-    [ -n "$env_line" ] && echo "${p#/proc/}"
+    # pid 可能被系统复用：确认它确实是 codex daemon 而不是无关进程
+    ps -p "$pid" -o command= 2>/dev/null | grep -qE 'codex|pid-update-loop' || continue
+    found="${found}${pid}
+"
   done
+  if [ -d /proc ]; then
+    for p in /proc/[0-9]*; do
+      [ -r "$p/cmdline" ] || continue
+      args="$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)"
+      case "$args" in
+        *"app-server --listen"*|*"pid-update-loop"*) ;;
+        *) continue ;;
+      esac
+      [ -r "$p/environ" ] || continue
+      env_line="$(tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -Fx "CODEX_HOME=$home" | head -1 || true)"
+      [ -n "$env_line" ] && found="${found}${p#/proc/}
+"
+    done
+  fi
+  printf '%s' "$found" | sort -un | sed '/^$/d'
 }
 
 cmd_help() {
@@ -517,6 +547,41 @@ cmd_daemon_restart() {
   echo "旧 daemon 已全部停掉。下次 codex-switch run ${name} 会带着最新登录态启动。"
 }
 
+cmd_share() {
+  # Codex 0.172 起给每个会话打 account_scoped:true，TUI 按当前账号过滤（跨账号看不到）。
+  # 把 rollout 首行 session_meta 的 account_scoped 改成 false，即可恢复「所有账号共享」的旧行为。
+  local sessions_dir="$CODEX_HOME/sessions"
+  [ -d "$sessions_dir" ] || die "找不到会话目录 $sessions_dir"
+  python3 - "$sessions_dir" "${1:-}" <<'PY'
+import json, sys, os, glob
+sdir = sys.argv[1]
+target = sys.argv[2] if len(sys.argv) > 2 else ""
+changed = 0
+for f in glob.glob(os.path.join(sdir, "**", "rollout-*.jsonl"), recursive=True):
+    if target and target not in f:
+        continue
+    with open(f, encoding="utf-8") as fh:
+        lines = fh.readlines()
+    if not lines:
+        continue
+    try:
+        d = json.loads(lines[0])
+    except Exception:
+        continue
+    p = d.get("payload", {})
+    if d.get("type") == "session_meta" and p.get("account_scoped") is True:
+        p["account_scoped"] = False
+        d["payload"] = p
+        lines[0] = json.dumps(d, ensure_ascii=False) + "\n"
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.writelines(lines)
+        changed += 1
+print(f"已共享 {changed} 个会话（account_scoped → false，现在所有账号可见）")
+if target and changed == 0:
+    print(f"未找到匹配「{target}」且仍需共享的会话（可能已共享，或 ID/关键词不对）")
+PY
+}
+
 case "${1:-help}" in
   save)     shift; cmd_save "$@" ;;
   use)      shift; cmd_use "$@" ;;
@@ -528,6 +593,7 @@ case "${1:-help}" in
   sync)     shift; cmd_sync "$@" ;;
   daemon-restart) shift; cmd_daemon_restart "$@" ;;
   status)   cmd_status ;;
+  share)    shift; cmd_share "$@" ;;
   delete)   shift; cmd_delete "$@" ;;
   help|-h|--help) cmd_help ;;
   *) cmd_help; exit 1 ;;
