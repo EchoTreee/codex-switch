@@ -18,6 +18,7 @@
 - Isolated smoke tests and a Linux/macOS GitHub Actions workflow.
 - LF checkout rules for shell scripts and repository text files.
 - macOS credential-store detection: `save`, `use`, `relogin`, and `status` warn when the login may live in the system Keychain (switching `auth.json` would not change the account), and `status` prints the detected `cli_auth_credentials_store`.
+- `share [会话ID]` flips the `account_scoped` flag on local sessions back to `false`, restoring cross-account session visibility. Codex 0.172+ tags every new session `account_scoped: true` and filters the session list by `creator_account_id`, so without this the per-account `CODEX_HOME` isolation keeps each account's history hidden from the others. `share` rewrites only the first `session_meta` line of each `rollout-*.jsonl` under `~/.codex/sessions/`, leaving the event stream untouched.
 
 ### Corrected
 

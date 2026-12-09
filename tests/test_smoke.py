@@ -385,6 +385,24 @@ class CliSmokeTests(unittest.TestCase):
         out = self.run_cli("save", "work")
         self.assertNotIn("Keychain", out)
 
+    def test_share_flips_account_scoped_to_false(self):
+        sessions = self.home / "sessions" / "2026" / "11" / "27"
+        sessions.mkdir(parents=True)
+        rollout = sessions / "rollout-test.jsonl"
+        meta = json.dumps({
+            "timestamp": "x", "ordinal": 0, "type": "session_meta",
+            "payload": {"account_scoped": True, "session_id": "fixture-share"},
+        })
+        event = json.dumps({"timestamp": "y", "ordinal": 1, "type": "event", "payload": {}})
+        rollout.write_text(meta + "\n" + event + "\n", encoding="utf-8")
+
+        out = self.run_cli("share")
+
+        lines = rollout.read_text(encoding="utf-8").splitlines()
+        self.assertFalse(json.loads(lines[0])["payload"]["account_scoped"])
+        self.assertEqual(json.loads(lines[1])["type"], "event")
+        self.assertIn("已共享 1 个会话", out)
+
 
     def _spawn_fake_daemon(self, homes_dir, name, label="pid-update-loop"):
         """Spawn a live process whose /proc cmdline matches the daemon patterns."""
